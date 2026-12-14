@@ -70,7 +70,11 @@ test("resolves a .node import to the packaged add-on's path without loading it",
   expect(code).not.toMatch(/import\s+.*from\s+["'][^"']+\.node["']/);
   // The import is a path: nothing dlopens the deliberately fake binary.
   const script = path.join(options.root, "path-check.mjs");
-  await writeFile(script, 'import { tray } from "./js/handler.js"; console.log(tray());');
+  // The fixture only has an Apple silicon add-on, so present that platform on any test host.
+  await writeFile(
+    script,
+    'Object.defineProperty(process, "platform", { value: "darwin" });\nObject.defineProperty(process, "arch", { value: "arm64" });\nconst { tray } = await import("./js/handler.js");\nconsole.log(tray());',
+  );
   expect((await execute(process.execPath, [script])).stdout.trim()).toBe(binary);
 });
 
