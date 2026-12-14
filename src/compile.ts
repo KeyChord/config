@@ -3,7 +3,7 @@
  * `vpr compile` — build every distributable output folder of a chord package:
  *
  *   - `js/`                        portable JavaScript runtime artifacts (via `vp pack`)
- *   - `target/<triple>/…/`        platform-specific NodeSwift addons (via `buildNative`)
+ *   - `target/<triple>/…/`        platform-specific Rex add-ons (via `buildNative`)
  *
  * A chord package's authored source lives in `src/js` and `Sources/` (SwiftPM); `compile`
  * turns it into the folders Chord actually loads. Native addons are built first so a JS handler

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -18,7 +18,8 @@ afterEach(async () => {
 });
 
 async function fixture(triples = [ARM], names = ["tray"], targetDir = "target") {
-  const root = await mkdtemp(path.join(tmpdir(), "keychord-native-plugin-"));
+  // Real path: the bundle reports files under /private/var, not the /var link.
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "keychord-native-plugin-")));
   roots.push(root);
   await mkdir(path.join(root, "src/js"), { recursive: true });
   await writeFile(path.join(root, "package.json"), '{"name":"native-plugin-test","type":"module"}');
@@ -27,13 +28,12 @@ async function fixture(triples = [ARM], names = ["tray"], targetDir = "target") 
       const directory = path.join(root, targetDir, triple, name);
       await mkdir(directory, { recursive: true });
       await writeFile(path.join(directory, `${name}.node`), `${triple} ${name} addon`);
-      await writeFile(path.join(directory, "libNodeAPI.dylib"), `${triple} ${name} runtime`);
     }
   }
   await writeFile(
     path.join(root, "src/js/handler.ts"),
-    `export type NativeAddon = { run(): void };
-${names.map((name) => `export function ${name}(): NativeAddon { return require("./${name}.node"); }`).join("\n")}
+    `${names.map((name) => `import ${name}File from "./${name}.node";`).join("\n")}
+${names.map((name) => `export function ${name}(): string { return ${name}File; }`).join("\n")}
 `,
   );
   return { root, triples, targetDir };
@@ -59,22 +59,19 @@ async function addonFile(root: string, triple: string, name = "tray") {
   return path.join(directory, file!);
 }
 
-test("bundles a lazy native require in TypeScript and preserves its matching runtime", async () => {
+test("resolves a .node import to the packaged add-on's path without loading it", async () => {
   const options = await fixture();
   const code = await bundle(options);
   const binary = await addonFile(options.root, ARM);
   expect(await readFile(binary, "utf8")).toBe(`${ARM} tray addon`);
-  expect(await readFile(path.join(path.dirname(binary), "libNodeAPI.dylib"), "utf8")).toBe(
-    `${ARM} tray runtime`,
-  );
   expect(code).not.toContain(path.join(options.root, "target"));
   expect(code).not.toContain("ROLLUP_FILE_URL");
-  expect(code).not.toContain("resolveNative");
   expect(code).toContain("import.meta.url");
-  // Importing the handler must not try to dlopen the deliberately fake binary.
-  const script = path.join(options.root, "lazy-check.mjs");
-  await writeFile(script, 'import { tray } from "./js/handler.js"; console.log(typeof tray);');
-  expect((await execute(process.execPath, [script])).stdout.trim()).toBe("function");
+  expect(code).not.toMatch(/import\s+.*from\s+["'][^"']+\.node["']/);
+  // The import is a path: nothing dlopens the deliberately fake binary.
+  const script = path.join(options.root, "path-check.mjs");
+  await writeFile(script, 'import { tray } from "./js/handler.js"; console.log(tray());');
+  expect((await execute(process.execPath, [script])).stdout.trim()).toBe(binary);
 });
 
 test("ships the shared accessibility runtime beside the addon for dynamic loading", async () => {
@@ -90,7 +87,7 @@ test("ships the shared accessibility runtime beside the addon for dynamic loadin
   );
 });
 
-test("keeps architectures and addon runtimes separate and selects at runtime", async () => {
+test("keeps architectures and add-ons separate and selects at runtime", async () => {
   const options = await fixture([ARM, INTEL], ["tray", "menu"]);
   const code = await bundle(options);
   expect(code).toContain('"darwin-arm64"');
@@ -99,19 +96,15 @@ test("keeps architectures and addon runtimes separate and selects at runtime", a
     for (const name of ["tray", "menu"]) {
       const binary = await addonFile(options.root, triple, name);
       expect(await readFile(binary, "utf8")).toBe(`${triple} ${name} addon`);
-      expect(await readFile(path.join(path.dirname(binary), "libNodeAPI.dylib"), "utf8")).toBe(
-        `${triple} ${name} runtime`,
-      );
     }
   }
   const script = path.join(options.root, "intel-check.mjs");
   await writeFile(
     script,
-    'Object.defineProperty(process, "platform", { value: "darwin" });\nObject.defineProperty(process, "arch", { value: "x64" });\nconst { tray } = await import("./js/handler.js");\ntray();',
+    'Object.defineProperty(process, "platform", { value: "darwin" });\nObject.defineProperty(process, "arch", { value: "x64" });\nconst { tray } = await import("./js/handler.js");\nconsole.log(tray());',
   );
-  // The fake binary cannot load, but the attempted path must belong to the Intel target.
-  await expect(execute(process.execPath, [script])).rejects.toThrow(
-    path.join("native", INTEL, "tray"),
+  expect((await execute(process.execPath, [script])).stdout.trim()).toBe(
+    await addonFile(options.root, INTEL),
   );
 });
 
@@ -121,19 +114,17 @@ test("reports an unsupported runtime target without attempting to load another a
   const script = path.join(options.root, "unsupported-check.mjs");
   await writeFile(
     script,
-    'Object.defineProperty(process, "platform", { value: "freebsd" });\nconst { tray } = await import("./js/handler.js");\ntray();',
+    'Object.defineProperty(process, "platform", { value: "freebsd" });\nawait import("./js/handler.js");',
   );
   await expect(execute(process.execPath, [script])).rejects.toThrow(
-    "[chord-native] tray has no addon for freebsd-",
+    "[chord-native] tray has no add-on for freebsd-",
   );
 });
 
-test("fails the build when either the addon or its NodeSwift runtime is missing", async () => {
-  for (const filename of ["tray.node", "libNodeAPI.dylib"]) {
-    const options = await fixture();
-    await rm(path.join(options.root, "target", ARM, "tray", filename));
-    await expect(bundle(options)).rejects.toThrow(filename);
-  }
+test("fails the build when the add-on is missing", async () => {
+  const options = await fixture();
+  await rm(path.join(options.root, "target", ARM, "tray", "tray.node"));
+  await expect(bundle(options)).rejects.toThrow("tray.node");
 });
 
 test("supports a custom target directory and changes the filename when the addon changes", async () => {
@@ -156,18 +147,6 @@ test("does not shadow an actual source-side native file", async () => {
     "existing local addon",
   );
   await expect(readdir(path.join(options.root, "js/native"))).rejects.toThrow();
-});
-
-test("supports default imports in TypeScript without importing the binary as ESM", async () => {
-  const options = await fixture();
-  await writeFile(
-    path.join(options.root, "src/js/handler.ts"),
-    'import addon from "./tray.node";\nexport default addon;',
-  );
-  const code = await bundle(options);
-  expect(code).toContain("nativeRequire(fileURLToPath(nativeFile))");
-  expect(code).not.toMatch(/import\s+.*from\s+["'][^"']+\.node["']/);
-  expect(await addonFile(options.root, ARM)).toBeDefined();
 });
 
 test("config() enables native resolution automatically and forwards compile target overrides", async () => {

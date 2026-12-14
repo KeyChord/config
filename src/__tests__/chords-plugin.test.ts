@@ -103,8 +103,15 @@ test.each([
     [`chords/${file}`]: `name = 'Misplaced'\n[chords]\n'${key}' = { name = 'Global' }\n`,
   });
   await expect(bundle(root)).rejects.toThrow(
-    `global chord ${JSON.stringify(key)} in ${path.join(root, "chords", file)} must be defined in the package's root chords/macos.toml`,
+    `global chord ${JSON.stringify(key)} in ${path.join(root, "chords", file)} must be defined in the package's root platform file (chords/macos.toml, chords/linux.toml, or chords/windows.toml)`,
   );
+});
+
+test.each(["linux.toml", "windows.toml"])("allows global chords in the root %s", async (file) => {
+  const root = await fixture({
+    [`chords/${file}`]: `name = 'Root'\n[chords]\n'/f' = { name = 'Global' }\n`,
+  });
+  await expect(bundle(root)).resolves.toBeDefined();
 });
 
 test("allows local chords and hints in application and shared files", async () => {
@@ -190,7 +197,7 @@ test.each(["@keychord/chords-menu", "chords-menu"])(
     await mkdir(path.dirname(path.join(root, nested)), { recursive: true });
     await writeFile(path.join(root, nested), "name = 'App'\n[chords]\n'-m' = { name = 'Menu' }\n");
     await expect(bundle(root, [vendor])).rejects.toThrow(
-      "must be defined in the package's root chords/macos.toml",
+      "must be defined in the package's root platform file",
     );
   },
 );

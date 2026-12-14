@@ -21,9 +21,6 @@ export default defineConfig({
           };
         },
       },
-      deps: {
-        neverBundle: ["node-swift"],
-      },
     },
     {
       // The `compile` task / `keychord-compile` bin, bundled so published installs don't need
@@ -32,9 +29,6 @@ export default defineConfig({
       outDir: "exports",
       dts: false,
       fixedExtension: false,
-      deps: {
-        neverBundle: ["node-swift"],
-      },
     },
   ],
 });

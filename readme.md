@@ -11,7 +11,7 @@ what Chord loads from the package:
   in except `chord`, `bun:*`, `node:*` and vendored packages.
 - `package.json` into `js/package.json.js`, with the parsed `chords/` tree added
 - copies of vendored chord packages under `js/`, `chords/` and `target/`
-- NodeSwift add-ons from the package's root `Package.swift`, if it has one
+- Rex add-ons from the package's root `Package.swift` and `rex/` crates, if it has them
 
 The chord packages in [KeyChord/chords](https://github.com/KeyChord/chords) are built with it.
 
@@ -106,25 +106,69 @@ The task reads the same `native`/`vendor` options as `vp pack` from the package'
 
 ## Native add-ons
 
-A package builds native add-ons when it has a SwiftPM manifest at its root. `Package.swift` is the
-single source of truth for everything SwiftPM understands -- dependencies, platform, language mode,
-compiler and linker settings -- so the package can be opened in Xcode, indexed by SourceKit-LSP,
-and built with a plain `swift build` like any other Swift package.
-
-Every `.dynamic` library product becomes one [NodeSwift](https://github.com/kabiroberai/node-swift)
-Node-API add-on:
+A package builds native add-ons when it has a SwiftPM manifest at its root. Each add-on is a
+[Rex](https://github.com/ImproveLabs/Rex) module: a Rust crate declares its members, rex-codegen
+writes the Swift protocol (the Spec) the module implements, and Rex's macros make the library its
+own Node-API add-on, which Bun loads in Chord's worker. `Package.swift` is the single source of
+truth for everything SwiftPM understands -- dependencies, platform, language mode, compiler and
+linker settings -- so the package can be opened in Xcode and indexed by SourceKit-LSP.
 
 ```text
-Sources/KeychordChordsMenuNativeMenu/menu.swift
-  -> target/aarch64-apple-darwin/menu/{menu.node,libNodeAPI.dylib,libAXorcistRuntime.dylib}
+rex/Cargo.toml, rex/src/rex.rs           the module's declaration (#[rex::module])
+Sources/KeychordChordsMenuNativeMenu/    the Swift target: menu.swift, generated/MenuSpec.swift
+  -> target/aarch64-apple-darwin/menu/{menu.node,libAXorcistRuntime.dylib}
+  -> src/js/generated/menu.ts            the typed loader
 ```
 
-The add-on filename is the part of the product name after its last `Native`, with the first letter
-lowercased (a product name without `Native<Name>` is used whole), so the long, globally unique
-Swift module name `KeychordChordsMenuNativeMenu` is written as `menu.node`. Module names
-must stay unique across every chord package loaded into one Chord process: NodeAPI is linked
-dynamically precisely so several add-ons can coexist, and two products sharing a module name would
+Every `.dynamic` library product becomes one add-on. The add-on filename is the part of the
+product name after its last `Native`, with the first letter lowercased (a product name without
+`Native<Name>` is used whole), so the long, globally unique Swift module name
+`KeychordChordsMenuNativeMenu` is written as `menu.node`. Module names must stay unique across
+every chord package loaded into one Chord process: two products sharing a module name would
 register duplicate Swift/Objective-C classes.
+
+`buildNative` builds each add-on in four steps:
+
+1. `rex-codegen generate` on the add-on's crate: `rex/` when the package has one add-on,
+   `rex/<name>/` when it has several. The crate's `[package.metadata.rex] swift-dir` names the
+   Swift target, and the Spec and types land in its `generated/` folder. Generated files are
+   committed.
+2. `swift build` of the product, loading Rex's prebuilt macros
+   (`node_modules/@improvelabs/rex/apple/bin/RexMacros`), so nothing builds swift-syntax.
+3. The library is staged as `target/<triple>/<name>/<name>.node`, with `libAXorcistRuntime.dylib`
+   beside it when it links AXorcistRuntime. Files are replaced by rename, so a running Chord that
+   has the old add-on mapped keeps its pages.
+4. `src/js/generated/<name>.ts`, the typed loader, from the crate's `generated/rex.json` with Rex's
+   typegen, and `src/js/generated/native.d.ts` for its `./<name>.node` import.
+
+Rex comes from the package's own `@improvelabs/rex` dependency, and rex-codegen from its prebuilt
+platform package (`$REX_CODEGEN` overrides it). The crate takes Rex's crates from the same install:
+
+```toml
+# rex/Cargo.toml
+[package]
+name = "chords-menu-rex"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rex = { path = "../node_modules/@improvelabs/rex/crates/rex" }
+
+[package.metadata.rex]
+swift-dir = "../Sources/KeychordChordsMenuNativeMenu"
+
+[workspace]
+```
+
+```rust
+// rex/src/rex.rs (rex/src/lib.rs is `mod rex; pub use rex::*;`)
+#[rex::module(swift = "MenuModule")]
+pub trait Menu {
+    #[rex(main_actor)]
+    async fn run_menu_action(&self, process_name: Option<&str>, action: &str, value: &str);
+}
+```
 
 ```swift
 // swift-tools-version: 6.2
@@ -132,88 +176,71 @@ import PackageDescription
 
 let package = Package(
     name: "ChordsMenu",
-    platforms: [.macOS("14.0")],
+    platforms: [.macOS("15.0")],
     products: [
         .library(name: "KeychordChordsMenuNativeMenu", type: .dynamic,
                  targets: ["KeychordChordsMenuNativeMenu"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/kabiroberai/node-swift.git", exact: "1.5.1"),
-        .package(url: "https://github.com/KeyChord/config.git", exact: "0.0.10"),
+        .package(path: "node_modules/@improvelabs/rex/apple"),
+        .package(path: "node_modules/@keychord/config"),
     ],
     targets: [
-        .target(name: "KeychordChordsMenuNativeMenu", dependencies: [
-            .product(name: "NodeAPI", package: "node-swift"),
-            .product(name: "NodeModuleSupport", package: "node-swift"),
-            .product(name: "AXorcistRuntime", package: "config"),
-            .product(name: "ChordNodeSupport", package: "config"),
-        ]),
+        .target(
+            name: "KeychordChordsMenuNativeMenu",
+            dependencies: [
+                .product(name: "RexCore", package: "apple"),
+                .product(name: "RexNodeAPI", package: "apple"),
+                .product(name: "AXorcistRuntime", package: "config"),
+            ],
+            swiftSettings: [.define("REX_NODE")]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
 ```
 
+```swift
+import RexCore
+#if REX_NODE
+import RexNodeAPI
+#endif
+
+@RexModule
+public final class MenuModule: MenuSpec {
+    @MainActor public func runMenuAction(processName: String?, action: String, value: String) async throws {
+        // …
+    }
+}
+```
+
+Handlers call the module through the generated loader, which opens the add-on on first use:
+
+```ts
+import { loadMenu } from "./generated/menu.ts";
+
+await loadMenu().runMenuAction(null, "BY_PATH", '["File","New"]');
+```
+
 ### Shared Swift libraries
 
 This repository is also a Swift package. Its root `Package.swift` publishes the Swift code that
-chord packages share, so they declare it as a normal SwiftPM dependency instead of copying source
-files. Release tags match the npm version.
+chord packages share, so they depend on the installed npm package:
+`.package(path: "node_modules/@keychord/config")`, whose identity is `config`.
 
 - `AXorcistRuntime` re-exports AXorcist. It is a dynamic library that includes AXorcist and
   swift-log, so loading several add-ons registers their classes only once. AXorcist requires
   macOS 14+ and Swift 6.2+.
-- `ChordNodeSupport` provides `mainActorPromise`, which runs work on the main actor and settles a
-  JS promise. Use it instead of NodeSwift's `async` functions: since the Swift 6.1 runtime,
-  NodeSwift aborts when a task hops back from `MainActor` while several add-ons are loaded.
 
 Every add-on loaded into one Chord process, including vendored ones, must use the same release:
-dyld loads one `libAXorcistRuntime.dylib` for all of them. Pin it with `exact:` and bump packages
-together. Its own dependencies are pinned to released versions, because SwiftPM rejects a
-version-pinned package whose dependencies are pinned by branch, revision or path. The same rule
-applies to any chord package that other packages depend on.
-
-To build against an unreleased checkout, temporarily declare
-`.package(path: "node_modules/@keychord/config")` instead. Both forms have the identity `config`,
-so product references stay the same.
-
-The target imports `NodeAPI` and declares its exports with `#NodeModule`. Handlers load the addon
-with a normal relative import:
-
-```ts
-import menu from "./menu.node";
-```
-
-Declare its API in a `.d.ts` file under `src/types/`:
-
-```ts
-declare module "*/menu.node" {
-  const menu: { openMenu(): Promise<void> };
-  export default menu;
-}
-```
-
-Static imports load the addon when the handler module is imported. To load it on the first action
-instead, use a require inside a function:
-
-```ts
-type MenuAddon = { openMenu(): Promise<void> };
-
-function openAddon(): MenuAddon {
-  return require("./menu.node") as MenuAddon;
-}
-```
+dyld loads one `libAXorcistRuntime.dylib` for all of them, so bump packages together.
 
 `config()` automatically installs its native-addon plugin in each handler's `pack.plugins`.
-The missing source-side `./menu.node` resolves to `target/<triple>/menu/menu.node`; no alias,
-JavaScript shim, or `import.meta.chord.resolveNative` call is needed. Real relative files keep
-their normal resolution. The plugin emits the addon and its shared runtime libraries under
-`js/native/<triple>/menu/`, with a content hash in the addon's filename. Loading remains lazy
-when the require is inside a function.
-Published chord packages do not need an npm dependency on NodeSwift.
-
-Each manifest pins node-swift by exact version while npm installs its own copy. Nothing structural
-keeps the two in step, so `buildNative` compares them and fails loudly on a mismatch; set
-`native.allowNodeSwiftVersionMismatch` to override while testing an unreleased bridge.
+The loader's `./menu.node` import resolves to the path of `target/<triple>/menu/menu.node`, which
+the plugin emits under `js/native/<triple>/menu/` with a content hash in its filename, beside the
+dynamic libraries in the same directory. Real relative files keep their normal resolution.
+Published chord packages do not need Rex's Swift sources: the bundle carries Rex's runtime and the
+built add-on.
 
 Requires a Swift toolchain (`swift --version`) and currently builds Apple triples. Build state is
 kept in `node_modules/.cache/chord/native/`, covered by the usual `node_modules/` ignore;

@@ -16,7 +16,8 @@ export type ChordsTree = { [name: string]: ChordsTree | Record<string, unknown> 
 const CHORDS_DIR = "chords";
 // Chord always loads this file, so its hints can describe global keys that no package owns.
 const CORE_PACKAGE = "@keychord/chords-chord";
-const CORE_FILE = "com/leonsilicon/chord/macos.toml";
+const PLATFORM_FILES = new Set(["macos.toml", "linux.toml", "windows.toml"]);
+const CORE_FILES = new Set([...PLATFORM_FILES].map((file) => `com/leonsilicon/chord/${file}`));
 
 /** Add a `chords` property with the package's parsed `chords/` tree to its bundled `package.json`. */
 export function packageChordsPlugin(options: PackageChordsPluginOptions = {}): Plugin {
@@ -52,18 +53,18 @@ export function packageChordsPlugin(options: PackageChordsPluginOptions = {}): P
         } catch (error) {
           this.error(`[chord-package] failed to parse ${file}: ${(error as Error).message}`);
         }
-        // Each vendored package keeps its own root chords/macos.toml.
+        // Each vendored package keeps its own root platform files (chords/macos.toml, …).
         const vendor = options.vendor?.find((name) => relative.startsWith(`${name}/chords/`));
         const packageRelative = (
           vendor ? relative.slice(`${vendor}/chords/`.length) : relative
         ).replace(/^(?:@[^/]+\/[^/]+\/chords\/)+/, "");
-        if (packageRelative !== "macos.toml") {
-          const isCoreFile = packageJson.name === CORE_PACKAGE && relative === CORE_FILE;
+        if (!PLATFORM_FILES.has(packageRelative)) {
+          const isCoreFile = packageJson.name === CORE_PACKAGE && CORE_FILES.has(relative);
           for (const key of Object.keys(data.chords ?? {})) {
             if (isCoreFile && key.startsWith("?")) continue;
             if (isGlobalBinding(key)) {
               this.error(
-                `[chord-package] global chord ${JSON.stringify(key)} in ${file} must be defined in the package's root chords/macos.toml`,
+                `[chord-package] global chord ${JSON.stringify(key)} in ${file} must be defined in the package's root platform file (chords/macos.toml, chords/linux.toml, or chords/windows.toml)`,
               );
             }
           }

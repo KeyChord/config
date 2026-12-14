@@ -6,7 +6,8 @@
   },
   "files": [
     "exports",
-    "swift"
+    "swift",
+    "Package.swift"
   ],
   "type": "module",
   "exports": {
@@ -24,7 +25,6 @@
     "test": "bun test --isolate"
   },
   "dependencies": {
-    "node-swift": "1.5.1",
     "smol-toml": "^1.9.1"
   },
   "devDependencies": {

@@ -38,7 +38,7 @@ export type Options = {
   dts?: boolean;
   plugins?: any[];
   /**
-   * NodeSwift build options. Every dynamic library product in the package's `Package.swift` is
+   * Rex add-on build options. Every dynamic library product in the package's `Package.swift` is
    * compiled automatically whenever that manifest exists; the manifest itself declares Swift
    * dependencies, platform and language mode, so these are build-orchestration options only.
    */
@@ -119,7 +119,7 @@ export function config(options?: Options) {
         }),
         outDir: "js",
         fixedExtension: false,
-        // NodeSwift addons are compiled ahead of the JS bundle.
+        // Rex add-ons are compiled ahead of the JS bundle.
         ...(nativeDirs.length > 0
           ? {
               hooks: nativeHooks,
