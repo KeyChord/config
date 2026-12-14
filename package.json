@@ -1,6 +1,6 @@
 {
   "name": "@keychord/config",
-  "version": "0.0.12",
+  "version": "0.1.0",
   "bin": {
     "keychord-compile": "./exports/compile.js"
   },
