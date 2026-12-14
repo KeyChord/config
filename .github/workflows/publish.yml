@@ -1,0 +1,51 @@
+# Publishes @keychord/config to npm with trusted publishing: npm trusts this workflow
+# (KeyChord/config, publish.yml, environment npm) through GitHub's OIDC token, so no npm token
+# is stored anywhere, and every version carries a provenance attestation.
+#
+# Push a tag v<version> matching package.json to publish it, or run the workflow by hand on a
+# tag that hasn't been published yet.
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          node-version: "26"
+          run-install: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Check the tag matches the version
+        run: |
+          version="v$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "::error::Run this on tag $version, not $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+            exit 1
+          fi
+
+      - run: vp run test
+
+      # npm publish run on the directory drops the keychord-compile bin from the registry
+      # metadata (npm 11.21 calls it invalid); publishing the packed tarball keeps it.
+      # Packing runs prepack, which builds exports/ and verifies the manifest.
+      - name: Pack
+        run: echo "tarball=$(npm pack --silent)" >> "$GITHUB_OUTPUT"
+        id: pack
+      - name: Publish
+        run: |
+          npm --version
+          npm publish "${{ steps.pack.outputs.tarball }}" --access public

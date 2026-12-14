@@ -293,3 +293,13 @@ Run `vp pack` here after changing the config, because consumers load its built `
 with `vp pack` and verifies that the runtime export points to compiled JavaScript, its declaration
 file exists, and every CLI entry exists. Publication fails before creating a tarball if an export
 points back into `src/` or to a missing file; `publishConfig.exports` is deliberately not used.
+
+Releases are published by the `Publish` workflow with npm trusted publishing, so there is no npm
+token to keep. Bump `version` in `package.json`, commit, then push a matching tag:
+
+```sh
+git tag -a v1.2.3 -m v1.2.3 && git push origin main v1.2.3
+```
+
+The workflow checks that the tag matches the version, runs the tests, packs the package and
+publishes the tarball with a provenance attestation.
